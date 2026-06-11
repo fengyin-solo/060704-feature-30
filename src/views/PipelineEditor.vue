@@ -21,9 +21,12 @@ const {
 } = useDiary(diaryId.value)
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
+const beforeCanvasRef = ref<HTMLCanvasElement | null>(null)
 const previewDecayLevel = ref(0.5)
 const draggedItem = ref<string | null>(null)
 const selectedMethodId = ref<string | null>(null)
+const selectedMethodOriginalParams = ref<Record<string, number> | null>(null)
+const compareMode = ref(false)
 
 const allMethods = computed(() => pluginLoader.getDecayMethods())
 
@@ -55,9 +58,48 @@ const selectedMethodInfo = computed(() => {
   return allMethods.value.get(selectedMethodId.value)
 })
 
-function render() {
-  if (!canvasRef.value || !currentDiary.value) return
+const selectedParamDiffs = computed(() => {
+  if (!selectedMethod.value || !selectedMethodOriginalParams.value || !selectedMethodInfo.value) return {}
   
+  const diffs: Record<string, { before: number; after: number; changed: boolean; delta: number }> = {}
+  
+  for (const [paramName, def] of Object.entries(selectedMethodInfo.value.params)) {
+    const before = selectedMethodOriginalParams.value[paramName] ?? def.default
+    const after = selectedMethod.value.params[paramName] ?? def.default
+    diffs[paramName] = {
+      before,
+      after,
+      changed: before !== after,
+      delta: after - before
+    }
+  }
+  
+  return diffs
+})
+
+const hasParamChanges = computed(() => {
+  return Object.values(selectedParamDiffs.value).some(d => d.changed)
+})
+
+function render() {
+  if (!currentDiary.value) return
+  
+  if (compareMode.value && selectedMethodOriginalParams.value && selectedMethodId.value && beforeCanvasRef.value) {
+    const beforeCtx = beforeCanvasRef.value.getContext('2d')
+    if (beforeCtx) {
+      const overrides = new Map<string, Record<string, number>>()
+      overrides.set(selectedMethodId.value, selectedMethodOriginalParams.value)
+      renderPipeline.renderPreviewWithOverrides(
+        currentDiary.value.content,
+        currentDiary.value.pipeline,
+        previewDecayLevel.value,
+        beforeCtx,
+        overrides
+      )
+    }
+  }
+  
+  if (!canvasRef.value) return
   const ctx = canvasRef.value.getContext('2d')
   if (!ctx) return
   
@@ -130,8 +172,30 @@ function handleToggleMethod(methodId: string) {
   toggleMethod(methodId)
 }
 
+function handleSelectMethod(methodId: string) {
+  if (selectedMethodId.value !== methodId) {
+    selectedMethodId.value = methodId
+    const step = currentDiary.value?.pipeline.find(s => s.methodId === methodId)
+    if (step) {
+      selectedMethodOriginalParams.value = { ...step.params }
+    }
+    if (!compareMode.value) {
+      compareMode.value = true
+    }
+  }
+}
+
+function handleResetToOriginal() {
+  if (!selectedMethodId.value || !selectedMethodOriginalParams.value) return
+  updateMethodParams(selectedMethodId.value, selectedMethodOriginalParams.value)
+}
+
 function handleParamChange(methodId: string, paramName: string, value: number) {
   updateMethodParams(methodId, { [paramName]: value })
+}
+
+function toggleCompareMode() {
+  compareMode.value = !compareMode.value
 }
 
 function goBack() {
@@ -157,11 +221,52 @@ function goBack() {
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
       <div class="space-y-4">
         <div class="bg-gray-900/80 rounded-lg p-4 border border-gray-800">
-          <h3 class="font-vt323 text-lg text-diary-fresh mb-3">
-            📺 实时预览
-          </h3>
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-vt323 text-lg text-diary-fresh">
+              📺 {{ compareMode ? '对比预览' : '实时预览' }}
+            </h3>
+            <button
+              v-if="selectedMethodId"
+              class="btn-pixel text-xs px-3 py-1 border transition-all"
+              :class="compareMode 
+                ? 'border-diary-fresh bg-diary-fresh/20 text-diary-fresh' 
+                : 'border-gray-600 text-gray-400 hover:border-diary-fresh hover:text-diary-fresh'"
+              @click="toggleCompareMode"
+            >
+              {{ compareMode ? '� 对比中' : '🔍 开启对比' }}
+            </button>
+          </div>
           
-          <div class="crt-container rounded overflow-hidden border border-gray-700">
+          <div v-if="compareMode && selectedMethodOriginalParams" class="grid grid-cols-2 gap-3">
+            <div>
+              <div class="text-center font-vt323 text-sm text-gray-500 mb-1">
+                修改前
+              </div>
+              <div class="crt-container rounded overflow-hidden border border-gray-700">
+                <canvas
+                  ref="beforeCanvasRef"
+                  width="500"
+                  height="350"
+                  class="w-full h-auto block"
+                ></canvas>
+              </div>
+            </div>
+            <div>
+              <div class="text-center font-vt323 text-sm text-diary-fresh mb-1">
+                修改后
+              </div>
+              <div class="crt-container rounded overflow-hidden border border-diary-fresh/50">
+                <canvas
+                  ref="canvasRef"
+                  width="500"
+                  height="350"
+                  class="w-full h-auto block"
+                ></canvas>
+              </div>
+            </div>
+          </div>
+          
+          <div v-else class="crt-container rounded overflow-hidden border border-gray-700">
             <canvas
               ref="canvasRef"
               width="500"
@@ -231,7 +336,7 @@ function goBack() {
               @dragstart="handleDragStart(step.methodId)"
               @dragover="handleDragOver"
               @drop="handleDrop(step.methodId)"
-              @click="selectedMethodId = step.methodId"
+              @click="handleSelectMethod(step.methodId)"
             >
               <div class="cursor-grab text-gray-500 text-lg">
                 ⋮⋮
@@ -272,19 +377,48 @@ function goBack() {
           v-if="selectedMethod && selectedMethodInfo"
           class="bg-gray-900/80 rounded-lg p-4 border border-diary-fresh"
         >
-          <h3 class="font-vt323 text-lg text-diary-fresh mb-3">
-            🎛️ 参数调节 - {{ selectedMethodInfo.name }}
-          </h3>
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-vt323 text-lg text-diary-fresh">
+              🎛️ 参数调节 - {{ selectedMethodInfo.name }}
+            </h3>
+            <button
+              v-if="hasParamChanges"
+              class="btn-pixel text-xs px-3 py-1 border border-yellow-500/50 bg-yellow-500/10 text-yellow-400 hover:bg-yellow-500/20 transition-all"
+              @click="handleResetToOriginal"
+            >
+              ↩️ 重置
+            </button>
+          </div>
           
-          <div class="space-y-4">
+          <div class="space-y-5">
             <div v-for="(def, paramName) in selectedMethodInfo.params" :key="paramName">
-              <div class="flex justify-between mb-1">
+              <div class="flex justify-between items-baseline mb-1">
                 <label class="font-vt323 text-sm text-gray-300">
                   {{ paramName }}
                 </label>
-                <span class="font-vt323 text-sm text-diary-fresh">
-                  {{ selectedMethod.params[paramName] ?? def.default }}
-                </span>
+                <div class="flex items-center gap-2">
+                  <span 
+                    v-if="selectedParamDiffs[paramName]?.changed"
+                    class="font-vt323 text-xs text-gray-500 line-through"
+                  >
+                    {{ selectedParamDiffs[paramName].before.toFixed(2) }}
+                  </span>
+                  <span 
+                    class="font-vt323 text-sm"
+                    :class="selectedParamDiffs[paramName]?.changed ? 'text-yellow-400' : 'text-diary-fresh'"
+                  >
+                    {{ selectedMethod.params[paramName] ?? def.default }}
+                  </span>
+                  <span 
+                    v-if="selectedParamDiffs[paramName]?.changed"
+                    class="font-vt323 text-xs px-1 rounded"
+                    :class="selectedParamDiffs[paramName].delta > 0 
+                      ? 'bg-green-500/20 text-green-400' 
+                      : 'bg-red-500/20 text-red-400'"
+                  >
+                    {{ selectedParamDiffs[paramName].delta > 0 ? '↑' : '↓' }}{{ Math.abs(selectedParamDiffs[paramName].delta).toFixed(2) }}
+                  </span>
+                </div>
               </div>
               <input
                 type="range"
@@ -293,13 +427,44 @@ function goBack() {
                 :step="(def.max - def.min) / 100"
                 :value="selectedMethod.params[paramName] ?? def.default"
                 class="w-full accent-diary-fresh"
+                :class="{ 'accent-yellow-400': selectedParamDiffs[paramName]?.changed }"
                 @input="handleParamChange(selectedMethod.methodId, paramName, Number(($event.target as HTMLInputElement).value))"
               />
-              <div class="flex justify-between text-xs text-gray-600 font-vt323 mt-1">
+              <div 
+                class="flex justify-between text-xs font-vt323 mt-1 transition-colors"
+                :class="selectedParamDiffs[paramName]?.changed ? 'text-yellow-500/70' : 'text-gray-600'"
+              >
                 <span>{{ def.min }}</span>
                 <span>默认: {{ def.default }}</span>
                 <span>{{ def.max }}</span>
               </div>
+              <div 
+                v-if="selectedParamDiffs[paramName]?.changed"
+                class="mt-2 p-2 rounded bg-gray-800/50 border border-yellow-500/20"
+              >
+                <div class="flex items-center justify-between text-xs font-vt323">
+                  <span class="text-gray-500">
+                    修改前: <span class="text-gray-400">{{ selectedParamDiffs[paramName].before.toFixed(2) }}</span>
+                  </span>
+                  <span class="text-gray-500">
+                    修改后: <span class="text-yellow-400">{{ selectedParamDiffs[paramName].after.toFixed(2) }}</span>
+                  </span>
+                  <span class="text-gray-500">
+                    变化量: <span 
+                      :class="selectedParamDiffs[paramName].delta > 0 ? 'text-green-400' : 'text-red-400'"
+                    >
+                      {{ selectedParamDiffs[paramName].delta > 0 ? '+' : '' }}{{ selectedParamDiffs[paramName].delta.toFixed(2) }}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+          
+          <div v-if="hasParamChanges" class="mt-4 pt-3 border-t border-gray-700">
+            <div class="flex items-center gap-2 text-xs font-vt323 text-yellow-500/70">
+              <span>💡</span>
+              <span>有 {{ Object.values(selectedParamDiffs).filter(d => d.changed).length }} 个参数已修改，可对比预览查看效果差异</span>
             </div>
           </div>
         </div>

@@ -175,6 +175,42 @@ export class RenderPipeline {
     ctx.drawImage(this.offscreenCanvas, 0, 0)
   }
 
+  renderPreviewWithOverrides(
+    content: DiaryContent,
+    pipeline: PipelineStep[],
+    decayLevel: number,
+    ctx: CanvasRenderingContext2D,
+    paramOverrides: Map<string, Record<string, number>>
+  ): void {
+    const width = ctx.canvas.width
+    const height = ctx.canvas.height
+    
+    this.offscreenCanvas.width = width
+    this.offscreenCanvas.height = height
+    
+    const offCtx = this.offscreenCtx
+    this.drawBaseContent(offCtx, content, width, height)
+    
+    const sortedPipeline = [...pipeline]
+      .filter(step => step.enabled)
+      .sort((a, b) => a.order - b.order)
+    
+    for (const step of sortedPipeline) {
+      const method = this.methods.get(step.methodId)
+      if (method) {
+        try {
+          const override = paramOverrides.get(step.methodId)
+          const effectiveParams = override ? { ...step.params, ...override } : step.params
+          method.render(offCtx, content, decayLevel, effectiveParams)
+        } catch (e) {
+          console.error(`Error in decay method ${method.id}:`, e)
+        }
+      }
+    }
+    
+    ctx.drawImage(this.offscreenCanvas, 0, 0)
+  }
+
   reorderPipeline(diary: Diary, newOrder: string[]): PipelineStep[] {
     return diary.pipeline.map(step => ({
       ...step,
